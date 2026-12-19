@@ -258,8 +258,7 @@
 
     const computed = RfidIdentifier.calculateLabelProps(
       $identifiedRoll,
-      $printerMeta?.printDirection ?? printDirection,
-      dpmm,
+      $printerMeta ? RfidIdentifier.getRollLayout($printerMeta) : { printDirection, dpmm },
     );
 
     onChange({ ...labelProps, ...computed });

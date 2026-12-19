@@ -138,6 +138,7 @@ export interface IdentifiedRoll {
   isCable?: boolean;
   cableLength?: number;
   cableDirection?: number;
+  rotate?: number; // design rotation before printing, degrees
 }
 
 export const AppConfigSchema = z.object({

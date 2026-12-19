@@ -123,7 +123,7 @@ const onRfidInfoFetched = async (info: CombinedRfidInfo) => {
   }
 
   if (!tpl) {
-    const newTpl = RfidIdentifier.createDefaultTemplateForRoll(roll, get(printerMeta)?.printDirection ?? "left");
+    const newTpl = RfidIdentifier.createDefaultTemplateForRoll(roll, RfidIdentifier.getRollLayout(get(printerMeta)));
     detectedTemplates.update((list) => [...list, newTpl]);
     tpl = newTpl;
     Toasts.message(`Created new template for ${roll.name}`);

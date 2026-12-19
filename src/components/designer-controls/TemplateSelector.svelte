@@ -44,7 +44,7 @@
     const tpl = $detectedTemplates[index];
     if (confirm(`Remove "${tpl.title ?? "Template"}" from library?`)) {
       detectedTemplates.update((list) => list.filter((_, i) => i !== index));
-      if ($currentRollTemplate?.barcode === tpl.barcode) {
+      if ($currentRollTemplate === tpl) {
         currentRollTemplate.set(undefined);
       }
       Toasts.message("Template removed from library");
@@ -60,7 +60,8 @@
 
     const currentData = exporter();
     const active = $currentRollTemplate;
-    const barcode = active?.barcode ?? $identifiedRoll?.barcode;
+    // template without a barcode must not replace the template of the inserted roll
+    const barcode = active ? active.barcode : $identifiedRoll?.barcode;
     const title = active?.title ?? $identifiedRoll?.name ?? "Custom Roll Template";
 
     const updatedTemplate: ExportedLabelTemplate = {
@@ -70,7 +71,9 @@
     };
 
     detectedTemplates.update((list) => {
-      const idx = list.findIndex((t) => (barcode && t.barcode === barcode) || t.title === title);
+      const idx = active
+        ? list.indexOf(active)
+        : list.findIndex((t) => (barcode ? t.barcode === barcode : t.title === title));
       if (idx >= 0) {
         const copy = [...list];
         copy[idx] = updatedTemplate;
@@ -117,8 +120,10 @@
       return;
     }
 
-    const printDir = $printerMeta?.printDirection ?? "left";
-    const defaultTpl = RfidIdentifier.createDefaultTemplateForRoll($identifiedRoll, printDir);
+    const defaultTpl = RfidIdentifier.createDefaultTemplateForRoll(
+      $identifiedRoll,
+      RfidIdentifier.getRollLayout($printerMeta),
+    );
 
     detectedTemplates.update((list) => {
       const filtered = list.filter((t) => t.barcode !== $identifiedRoll!.barcode);
@@ -134,11 +139,14 @@
   };
 
   const getDimensionsText = (tpl: ExportedLabelTemplate): string => {
-    const dpmm = 8;
+    const { dpmm } = RfidIdentifier.getRollLayout($printerMeta);
     const wMm = Math.round(tpl.label.size.width / dpmm);
     const hMm = Math.round(tpl.label.size.height / dpmm);
     const tailMm = tpl.label.tailLength ? Math.round(tpl.label.tailLength / dpmm) : 0;
     if (tailMm > 0) {
+      if (tpl.label.tailPos === "top" || tpl.label.tailPos === "bottom") {
+        return `${wMm}×${hMm - tailMm}+${tailMm} mm`;
+      }
       return `${hMm}×${wMm - tailMm}+${tailMm} mm`;
     }
     return `${wMm}×${hMm} mm`;
@@ -187,7 +195,7 @@
           <div class="text-secondary mt-1">Connect your printer with an RFID roll to automatically generate a template.</div>
         </div>
       {:else}
-        {#each $detectedTemplates as tpl, idx (tpl.barcode ?? tpl.title ?? idx)}
+        {#each $detectedTemplates as tpl, idx (idx)}
           {@const isLoadedRoll = !!tpl.barcode && tpl.barcode === $identifiedRoll?.barcode}
           {@const isActive = tpl === $currentRollTemplate || (!!tpl.barcode && tpl.barcode === $currentRollTemplate?.barcode)}
           <div
@@ -212,7 +220,7 @@
               </div>
               <div class="small text-secondary d-flex align-items-center gap-2 mt-1">
                 <span>{getDimensionsText(tpl)}</span>
-                {#if tpl.label.split === "vertical"}
+                {#if tpl.label.split === "vertical" || tpl.label.split === "horizontal"}
                   <span class="badge bg-dark-subtle text-secondary border">Cable Flag</span>
                 {/if}
                 {#if tpl.barcode}
