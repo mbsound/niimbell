@@ -8,7 +8,7 @@
     refreshRfidInfo,
     printerMeta,
     connectionState,
-  } from "$/stores";
+  } from "$/stores/app";
   import { RfidIdentifier } from "$/utils/rfid_identifier";
   import { Toasts } from "$/utils/toasts";
   import MdIcon from "$/components/basic/MdIcon.svelte";
