@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { NiimbotCapacitorBleClient, SoundSettingsItemType, Utils, type AvailableTransports } from "@mmote/niimbluelib";
+  import {
+  AutoShutdownTime,
+    LabelType,
+    NiimbotCapacitorBleClient,
+    ResolutionClass,
+    SoundSettingsItemType,
+    Utils,
+    type AvailableTransports,
+  } from "@mmote/niimbluelib";
   import {
     printerClient,
     connectedPrinterName,
@@ -11,22 +19,32 @@
     heartbeatFails,
     automation,
     rfidInfo,
-    ribbonRfidInfo,
     identifiedRoll,
     refreshRfidInfo,
     appConfig,
-  } from "$/stores";
+    dimensionsUpdateRequest,
+  } from "$/stores/app";
   import type { ConnectionType } from "$/types";
-  import { tr } from "$/utils/i18n";
+  import { tr, type TranslationKey } from "$/utils/i18n";
   import MdIcon from "$/components/basic/MdIcon.svelte";
   import { Toasts } from "$/utils/toasts";
   import { onMount } from "svelte";
   import { LocalStoragePersistence } from "$/utils/persistence";
   import type { MaterialIcon } from "material-icons";
   import FirmwareUpdater from "$/components/basic/FirmwareUpdater.svelte";
+  import PrinterVerboseInfo from "$/components/dialogs/PrinterVerboseInfo.svelte";
 
   let connectionType = $state<ConnectionType>("bluetooth");
   let featureSupport = $state<AvailableTransports>({ webBluetooth: false, webSerial: false, capacitorBle: false });
+  let verboseInfoShow = $state<boolean>(false);
+
+  const percentage = (cur?: number, total?: number) => {
+    if (cur === undefined || total === undefined) {
+      return 0;
+    }
+    const usage = Math.floor((cur / total) * 100);
+    return Math.min(Math.max(usage, 0), 100);
+  };
 
   const onConnectClicked = async () => {
     initClient(connectionType);
@@ -56,22 +74,8 @@
     $printerClient.stopHeartbeat();
   };
 
-  const soundOn = async () => {
-    await $printerClient.abstraction.setSoundEnabled(SoundSettingsItemType.BluetoothConnectionSound, true);
-    await $printerClient.abstraction.setSoundEnabled(SoundSettingsItemType.PowerSound, true);
-  };
-
-  const soundOff = async () => {
-    await $printerClient.abstraction.setSoundEnabled(SoundSettingsItemType.BluetoothConnectionSound, false);
-    await $printerClient.abstraction.setSoundEnabled(SoundSettingsItemType.PowerSound, false);
-  };
-
-  const fetchInfo = async () => {
-    await $printerClient.fetchPrinterInfo();
-  };
-
   const reset = async () => {
-    await $printerClient.abstraction.printerReset();
+    await $printerClient.protocol.printerReset();
   };
 
   const switchConnectionType = (c: ConnectionType) => {
@@ -80,20 +84,35 @@
   };
 
   const batteryIcon = (value: number): MaterialIcon => {
-    if (value > 4) {
-      value = Math.min(4, Math.max(1, Math.ceil(value / 25)));
+    if (value >= 90) return "battery_full";
+    if (value >= 65) return "battery_5_bar";
+    if (value >= 40) return "battery_3_bar";
+    if (value >= 15) return "battery_2_bar";
+    return "battery_0_bar";
+  };
+
+  const applyDimensionsClicked = () => {
+    const paper = $rfidInfo.paperInfo;
+    let dpmm = 8;
+
+    if ($printerInfo.resolutionClass !== undefined) {
+      dpmm = $printerInfo.resolutionClass === ResolutionClass.DPI300 ? 11.81 : 0;
+    } else if ($printerInfo.capabilities?.printheadDpi !== undefined) {
+      dpmm = $printerInfo.capabilities?.printheadDpi === 300 ? 11.81 : 0;
     }
 
-    if (value === 4) {
-      return "battery_full";
-    } else if (value === 3) {
-      return "battery_5_bar";
-    } else if (value === 2) {
-      return "battery_3_bar";
-    } else if (value === 1) {
-      return "battery_2_bar";
+    if (paper?.paperWidth !== undefined && paper?.paperHeight !== undefined) {
+      let width = Math.floor(paper.paperWidth * dpmm);
+      let height = Math.floor(paper.paperHeight * dpmm);
+
+      if ($printerInfo.printheadWidth !== undefined && width > $printerInfo.printheadWidth) {
+        width = $printerInfo.printheadWidth;
+      }
+
+      width -= width % 8;
+
+      dimensionsUpdateRequest.set({ width, height }); // todo: print direction?
     }
-    return "battery_0_bar";
   };
 
   onMount(() => {
@@ -119,36 +138,85 @@
 
 <div class="input-group w-auto input-group-sm flex-nowrap justify-content-end">
   {#if $connectionState === "connected"}
-    <button class="btn btn-secondary" data-bs-toggle="dropdown" data-bs-auto-close="outside">
+    <button class="btn btn-secondary" data-bs-toggle="dropdown" data-bs-auto-close="false">
       <MdIcon icon="settings" />
     </button>
-    <div class="dropdown-menu p-1">
+
+    <div class="dropdown-menu p-3">
       {#if $printerInfo}
-        <div>
-          Printer info:
-          <ul>
-            {#each Object.entries($printerInfo) as [key, value] (key)}
-              <li>{key}: <strong>{value ?? "-"}</strong></li>
-            {/each}
-          </ul>
+        <div class="text-secondary">{$tr("connector.device_version")}</div>
+
+        <div class="d-flex border rounded">
+          <div class="px-1 bg-light-subtle border-end">HW</div>
+          <div class="px-1 flex-grow-1 border-end text-center">{$printerInfo.hardwareVersion}</div>
+          <div class="px-1 flex-grow-1 border-end text-center">{$printerInfo.softwareVersion}</div>
+          <div class="px-1 bg-body-secondary">FW</div>
         </div>
       {/if}
 
-      {#if $printerMeta}
-        <button
-          class="btn btn-sm btn-outline-secondary d-block w-100 mt-1"
-          type="button"
-          data-bs-toggle="collapse"
-          data-bs-target="#modelMeta">
-          Model metadata <MdIcon icon="expand_more" />
-        </button>
+      <div class="text-secondary mt-2">
+        {$tr("connector.rfid.paper")}
+        <button class="btn btn-sm p-0" onclick={() => $printerClient.fetchRfidInfo()}><MdIcon icon="loop" /></button>
+      </div>
 
-        <div class="collapse" id="modelMeta">
-          <ul>
-            {#each Object.entries($printerMeta) as [key, value] (key)}
-              <li>{key}: <strong>{value ?? "-"}</strong></li>
-            {/each}
-          </ul>
+      {#if $rfidInfo.labelRfidInfo?.tagPresent}
+        <div class="d-flex border rounded mt-1">
+          <div class="px-1 bg-light-subtle border-end">{$tr("connector.rfid.usage")}</div>
+          <div class="px-1 flex-grow-1 d-flex align-items-center gap-1">
+            <div class="progress flex-grow-1" role="progressbar" style:height="0.6rem">
+              <div
+                class="progress-bar"
+                style:width={`${percentage($rfidInfo.labelRfidInfo.usedPaper, $rfidInfo.labelRfidInfo.allPaper)}%`}>
+              </div>
+            </div>
+            <div class="fs-08">
+              {$rfidInfo.labelRfidInfo?.usedPaper} / {$rfidInfo.labelRfidInfo?.allPaper}
+            </div>
+          </div>
+        </div>
+
+        <div class="d-flex border rounded mt-1">
+          <div class="px-1 bg-light-subtle border-end">{$tr("connector.rfid.type")}</div>
+          <div class="px-1 flex-grow-1 text-center">
+            {$tr(`preview.label_type.${LabelType[$rfidInfo.labelRfidInfo?.consumablesType]}` as TranslationKey)} ({$rfidInfo
+              .labelRfidInfo?.consumablesType})
+          </div>
+        </div>
+
+        {#if $rfidInfo.paperInfo?.paperWidth !== undefined && $rfidInfo.paperInfo?.paperHeight !== undefined}
+          <div class="d-flex border rounded mt-1">
+            <div class="px-1 bg-light-subtle border-end">{$tr("connector.rfid.dimensions")}</div>
+            <div class="px-1 flex-grow-1 text-center">
+              {$rfidInfo.paperInfo.paperWidth}x{$rfidInfo.paperInfo.paperHeight}mm
+              <button class="btn text-info set-dim-button" onclick={applyDimensionsClicked}>
+                <MdIcon icon="aspect_ratio" />
+              </button>
+            </div>
+          </div>
+        {/if}
+      {:else}
+        {$tr("connector.rfid.no_tag")}
+      {/if}
+
+      {#if $rfidInfo.ribbonRfidInfo?.tagPresent}
+        <div class="text-secondary mt-2">
+          {$tr("connector.rfid.ribbon")}
+          <button class="btn btn-sm p-0" onclick={() => $printerClient.fetchRfidInfo()}><MdIcon icon="loop" /></button>
+        </div>
+
+        <div class="d-flex border rounded mt-1">
+          <div class="px-1 bg-light-subtle border-end">{$tr("connector.rfid.usage")}</div>
+          <div class="px-1 flex-grow-1 d-flex align-items-center gap-1">
+            <div class="progress flex-grow-1" role="progressbar" style:height="0.6rem">
+              <div
+                class="progress-bar"
+                style:width={`${percentage($rfidInfo.ribbonRfidInfo.usedPaper, $rfidInfo.ribbonRfidInfo.allPaper)}%`}>
+              </div>
+            </div>
+            <div class="fs-08">
+              {$rfidInfo.ribbonRfidInfo?.usedPaper} / {$rfidInfo.ribbonRfidInfo?.allPaper}
+            </div>
+          </div>
         </div>
       {/if}
 
@@ -200,85 +268,81 @@
         </label>
       </div>
 
-      {#if $rfidInfo}
-        <button
-          class="btn btn-sm btn-outline-secondary d-block w-100 mt-1"
-          type="button"
-          data-bs-toggle="collapse"
-          data-bs-target="#rfidInfo">
-          RFID info <MdIcon icon="expand_more" />
-        </button>
+      <div class="text-secondary mt-2">{$tr("connector.settings")}</div>
 
-        <div class="collapse" id="rfidInfo">
-          <button class="btn btn-outline-secondary btn-sm mt-1" onclick={refreshRfidInfo}>Update</button>
+      <div class="form-check form-switch">
+        <input
+          class="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="power-sound-switch"
+          checked={$printerInfo.settings.powerSound}
+          onchange={() =>
+            $printerClient.setSoundEnabled(SoundSettingsItemType.PowerSound, !$printerInfo.settings.powerSound)} />
+        <label class="form-check-label" for="power-sound-switch">{$tr("connector.settings.power_sound")}</label>
+      </div>
 
-          <ul>
-            {#each Object.entries($rfidInfo) as [key, value] (key)}
-              <li>{key}: <strong>{value ?? "-"}</strong></li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
+      <div class="form-check form-switch">
+        <input
+          class="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="connection-sound-switch"
+          checked={$printerInfo.settings.connectionSound}
+          onchange={() =>
+            $printerClient.setSoundEnabled(
+              SoundSettingsItemType.BluetoothConnectionSound,
+              !$printerInfo.settings.connectionSound,
+            )} />
+        <label class="form-check-label" for="connection-sound-switch"
+          >{$tr("connector.settings.connection_sound")}</label>
+      </div>
 
-      {#if $ribbonRfidInfo}
-        <button
-          class="btn btn-sm btn-outline-secondary d-block w-100 mt-1"
-          type="button"
-          data-bs-toggle="collapse"
-          data-bs-target="#ribbonRfidInfo">
-          Ribbon RFID info <MdIcon icon="expand_more" />
-        </button>
+      <div class="input-group input-group-sm mt-1">
+        <span class="input-group-text ">{$tr("connector.settings.auto_shutdown")}</span>
+        <select class="form-select form-select-sm" value={ $printerInfo.settings.autoShutdownTime} onchange={(e) =>
+            $printerClient.setAutoShutdownTime(Number(e.currentTarget.value))}>
+          <option value={AutoShutdownTime.ShutdownTime1}>15 {$tr("connector.settings.auto_shutdown.min")}</option>
+          <option value={AutoShutdownTime.ShutdownTime2}>30 {$tr("connector.settings.auto_shutdown.min")}</option>
+          <option value={AutoShutdownTime.ShutdownTime3}>45 / 60 {$tr("connector.settings.auto_shutdown.min")}</option>
+          <option value={AutoShutdownTime.ShutdownTime4}>60 / ∞ {$tr("connector.settings.auto_shutdown.min")}</option>
+        </select>
+      </div>
 
-        <div class="collapse" id="ribbonRfidInfo">
-          <button class="btn btn-outline-secondary btn-sm mt-1" onclick={refreshRfidInfo}>Update</button>
 
-          <ul>
-            {#each Object.entries($ribbonRfidInfo) as [key, value] (key)}
-              <li>{key}: <strong>{value ?? "-"}</strong></li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
+      <button class="btn btn-sm btn-outline-secondary w-100 mt-3" onclick={() => (verboseInfoShow = true)}
+        >{$tr("connector.open_verbose")}</button>
 
-      {#if $heartbeatData}
-        <button
-          class="btn btn-sm btn-outline-secondary d-block w-100 mt-1"
-          type="button"
-          data-bs-toggle="collapse"
-          data-bs-target="#heartbeatData">
-          Heartbeat data <MdIcon icon="expand_more" />
-        </button>
+      <button
+        class="btn btn-sm btn-outline-secondary d-block w-100 mt-1"
+        type="button"
+        data-bs-toggle="collapse"
+        data-bs-target="#firmware_flashing">
+        {$tr("connector.firmware_flashing")}
+        <MdIcon icon="expand_more" />
+      </button>
 
-        <div class="collapse" id="heartbeatData">
-          <ul>
-            {#each Object.entries($heartbeatData) as [key, value] (key)}
-              <li>{key}: <strong>{value ?? "-"}</strong></li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
-
-      <FirmwareUpdater />
+      <div class="collapse" id="firmware_flashing">
+        <FirmwareUpdater />
+      </div>
 
       <button
         class="btn btn-sm btn-outline-secondary d-block w-100 mt-1"
         type="button"
         data-bs-toggle="collapse"
         data-bs-target="#tests">
-        Tests <MdIcon icon="expand_more" />
+        {$tr("debug.title")} <MdIcon icon="expand_more" />
       </button>
 
       <div class="collapse" id="tests">
         <div class="d-flex flex-wrap gap-1 mt-1">
           <button class="btn btn-sm btn-primary" onclick={startHeartbeat}>Heartbeat on</button>
           <button class="btn btn-sm btn-primary" onclick={stopHeartbeat}>Heartbeat off</button>
-          <button class="btn btn-sm btn-primary" onclick={soundOn}>Sound on</button>
-          <button class="btn btn-sm btn-primary" onclick={soundOff}>Sound off</button>
-          <button class="btn btn-sm btn-primary" onclick={fetchInfo}>Fetch info again</button>
           <button class="btn btn-sm btn-primary" onclick={reset}>Reset</button>
         </div>
       </div>
     </div>
+
     <span class="input-group-text">
       {#if connectionType === "serial"}
         <MdIcon icon="usb" />
@@ -289,11 +353,10 @@
     <span class="input-group-text {$heartbeatFails > 0 ? 'text-warning' : ''}">
       {$printerMeta?.model ?? $connectedPrinterName}
     </span>
-    {#if $heartbeatData?.chargeLevel}
-      <span class="input-group-text">
-        <MdIcon icon={batteryIcon($heartbeatData.chargeLevel)} class="r-90"></MdIcon>
-      </span>
-    {/if}
+    <span class="input-group-text">
+      <MdIcon icon={batteryIcon($heartbeatData?.batteryPercents ?? $printerInfo?.batteryPercents ?? 0)} class="r-90"
+      ></MdIcon>
+    </span>
   {:else}
     {#if featureSupport.webBluetooth}
       <button
@@ -339,11 +402,21 @@
       <MdIcon icon="power_off" />
     </button>
   {/if}
+
+  {#if verboseInfoShow}
+    <PrinterVerboseInfo bind:show={verboseInfoShow} />
+  {/if}
 </div>
 
 <style>
   .dropdown-menu {
     width: 100vw;
     max-width: 300px;
+  }
+
+  .set-dim-button {
+    padding: 0 0.3rem;
+    font-size: 0.875rem;
+    line-height: 1.2;
   }
 </style>

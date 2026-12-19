@@ -1,16 +1,30 @@
-import type { ExportedLabelTemplate, IdentifiedRoll, LabelProps, LabelShape } from "$/types";
-import type { PrintDirection, RfidInfo } from "@mmote/niimbluelib";
+import type {
+  ExportedLabelTemplate,
+  IdentifiedRoll,
+  LabelProps,
+  LabelShape,
+  LabelSplit,
+  MirrorType,
+  TailPosition,
+} from "$/types";
+import type { PrintDirection, PrinterModelMeta, RfidInfo } from "@mmote/niimbluelib";
 
 const RFID_CACHE_KEY = "niimblue_rfid_roll_cache";
 const API_URL = "https://print.niimbot.com/api/template/getCloudTemplateByOneCode";
 
 export const PAPER_TYPE_NAMES: Record<number, string> = {
   1: "Gap label",
-  2: "Continuous label",
-  3: "Black mark label",
-  4: "Transparent label",
-  5: "Front label",
+  2: "Black mark label",
+  3: "Continuous label",
+  4: "Perforated label",
+  5: "Transparent label",
 };
+
+export interface RollLayout {
+  printDirection: PrintDirection;
+  dpmm: number;
+  printheadPixels?: number;
+}
 
 interface CachedRoll {
   barcode: string;
@@ -23,6 +37,8 @@ interface CachedRoll {
   isCable?: boolean;
   cableLength?: number;
   cableDirection?: number;
+  /** Missing in entries cached by older versions */
+  rotate?: number;
 }
 
 const getCache = (): Record<string, CachedRoll> => {
@@ -57,7 +73,7 @@ export class RfidIdentifier {
     const cache = getCache();
     let rollData = cache[cleanBarcode];
 
-    if (!rollData) {
+    if (rollData?.rotate === undefined) {
       try {
         const res = await fetch(API_URL, {
           method: "POST",
@@ -69,20 +85,18 @@ export class RfidIdentifier {
         });
 
         if (!res.ok) {
-          console.warn(`Niimbot API returned status ${res.status}`);
-          return undefined;
+          throw new Error(`Niimbot API returned status ${res.status}`);
         }
 
         const json = await res.json();
-        if (json.code === 1 && json.data) {
+        // data without dimensions is returned for unknown barcodes
+        if (json.code === 1 && Number(json.data?.width) > 0 && Number(json.data?.height) > 0) {
           const d = json.data;
-          let rollName = d.name ?? "";
-          if (Array.isArray(d.names)) {
-            const enName = d.names.find((n: any) => n.languageCode === "en" && n.name?.trim());
-            if (enName) {
-              rollName = enName.name;
-            }
-          }
+          const enName = [d.names, d.labelNames]
+            .filter(Array.isArray)
+            .flat()
+            .find((n: any) => n.languageCode === "en" && n.name?.trim());
+          const rollName = enName?.name || d.name || `${d.width}x${d.height}`;
 
           rollData = {
             barcode: cleanBarcode,
@@ -95,6 +109,7 @@ export class RfidIdentifier {
             isCable: Boolean(d.isCable),
             cableLength: Number(d.cableLength) || 0,
             cableDirection: Number(d.cableDirection) || 0,
+            rotate: Number(d.rotate) || 0,
           };
 
           saveCache(cleanBarcode, rollData);
@@ -104,7 +119,7 @@ export class RfidIdentifier {
       }
     }
 
-    if (!rollData) {
+    if (!rollData?.width || !rollData.height) {
       return undefined;
     }
 
@@ -121,63 +136,78 @@ export class RfidIdentifier {
     };
   }
 
+  /** Get canvas layout parameters for the connected printer */
+  public static getRollLayout(meta?: PrinterModelMeta): RollLayout {
+    return {
+      printDirection: meta?.printDirection ?? "left",
+      dpmm: meta?.dpi === 300 ? 11.81 : 8,
+      printheadPixels: meta?.printheadPixels,
+    };
+  }
+
   /**
    * Computes canvas LabelProps dimensions based on printer orientation.
-   * D110/D11 uses "left" print direction (height is along printhead 12/15mm, width is feed 30/40mm).
-   * B1/B21 uses "top" print direction (width is along printhead 50mm, height is feed 30mm).
-   * For cable labels, sets vertical fold split and mirrored flip so both sides match.
+   *
+   * D110/D11 uses "left" print direction (canvas height is along the printhead, width is feed).
+   * The tape is always narrower than the label length there.
+   *
+   * B1/B21 uses "top" print direction (canvas width is along the printhead, height is feed).
+   * Roll width/height are given in the design orientation, `rotate` tells how the design is turned before printing:
+   * the same 50x30 roll can be described as 50x30 (rotate 0) or 30x50 (rotate 270).
+   *
+   * For cable labels, sets fold split across the feed and mirrored flip so both sides match.
    */
   public static calculateLabelProps(
     roll: IdentifiedRoll,
-    printDirection: PrintDirection,
-    dpmm: number = 8
+    { printDirection, dpmm, printheadPixels }: RollLayout,
   ): Partial<LabelProps> {
-    const dim1 = roll.width;
-    const dim2 = roll.height;
+    const isTop = printDirection === "top";
+    const isTurned = roll.rotate === 90 || roll.rotate === 270;
+    const cableLength = roll.isCable ? (roll.cableLength ?? 0) : 0;
 
-    const tapeWidth = Math.min(dim1, dim2);
-    let feedLength = Math.max(dim1, dim2);
+    let acrossMm = Math.min(roll.width, roll.height);
+    let feedMm = Math.max(roll.width, roll.height);
 
-    if (roll.isCable && roll.cableLength) {
-      feedLength += roll.cableLength;
+    if (isTop) {
+      acrossMm = isTurned ? roll.height : roll.width;
+      feedMm = isTurned ? roll.width : roll.height;
     }
 
-    let canvasWidthMm = feedLength;
-    let canvasHeightMm = tapeWidth;
+    let acrossPx = Math.floor(acrossMm * dpmm);
+    const feedPx = Math.floor((feedMm + cableLength) * dpmm);
 
-    if (printDirection === "top") {
-      canvasWidthMm = tapeWidth;
-      canvasHeightMm = feedLength;
-    } else {
-      canvasWidthMm = feedLength;
-      canvasHeightMm = tapeWidth;
+    // 50mm labels are slightly wider than the 48mm printhead
+    if (isTop && printheadPixels !== undefined) {
+      acrossPx = Math.min(acrossPx, printheadPixels);
     }
-
-    let widthPx = Math.floor(canvasWidthMm * dpmm);
-    let heightPx = Math.floor(canvasHeightMm * dpmm);
 
     // Alignment must be multiple of 8
-    if (printDirection === "left") {
-      heightPx -= heightPx % 8;
-    } else {
-      widthPx -= widthPx % 8;
-    }
+    acrossPx -= acrossPx % 8;
 
-    const shape: LabelShape = dim1 === dim2 ? "circle" : "rect";
+    const widthPx = isTop ? acrossPx : feedPx;
+    const heightPx = isTop ? feedPx : acrossPx;
 
-    let split: "none" | "vertical" | "horizontal" = "none";
-    let splitParts = 2;
-    let mirror: "none" | "flip" | "copy" = "none";
+    const shape: LabelShape = roll.width === roll.height ? "circle" : "rect";
+
+    let split: LabelSplit = "none";
+    const splitParts = 2;
+    let mirror: MirrorType = "none";
     let tailLength = 0;
-    let tailPos: "right" | "bottom" | "left" | "top" = "right";
+    let tailPos: TailPosition = "right";
 
     if (roll.isCable) {
-      split = "vertical";
-      splitParts = 2;
+      split = isTop ? "horizontal" : "vertical";
       mirror = "flip"; // Symmetrical fold-over mirroring!
-      if (roll.cableLength) {
-        tailLength = Math.floor(roll.cableLength * dpmm);
-        tailPos = roll.cableDirection === 1 ? "right" : "left";
+      if (cableLength > 0) {
+        tailLength = Math.floor(cableLength * dpmm);
+        const tailRight = roll.cableDirection === 1;
+
+        if (isTop) {
+          // turning the design clockwise moves its right side to the bottom, counterclockwise - to the top
+          tailPos = tailRight === (roll.rotate !== 270) ? "bottom" : "top";
+        } else {
+          tailPos = tailRight ? "right" : "left";
+        }
       }
     }
 
@@ -198,10 +228,9 @@ export class RfidIdentifier {
 
   public static createDefaultTemplateForRoll(
     roll: IdentifiedRoll,
-    printDirection: PrintDirection,
-    dpmm: number = 8
+    layout: RollLayout,
   ): ExportedLabelTemplate {
-    const labelProps = this.calculateLabelProps(roll, printDirection, dpmm) as LabelProps;
+    const labelProps = this.calculateLabelProps(roll, layout) as LabelProps;
 
     const width = labelProps.size.width;
     const height = labelProps.size.height;
@@ -218,6 +247,11 @@ export class RfidIdentifier {
       targetX = startX + sideAWidth / 2;
       targetY = height / 2;
       textWidth = Math.min(160, sideAWidth * 0.85);
+    } else if (labelProps.split === "horizontal") {
+      const sideAHeight = (height - tailLength) / 2;
+      const startY = labelProps.tailPos === "top" ? tailLength : 0;
+      targetY = startY + sideAHeight / 2;
+      textWidth = Math.min(160, width * 0.85);
     }
 
     const defaultObject = {

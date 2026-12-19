@@ -7,7 +7,6 @@ export type ConnectionType = "bluetooth" | "serial" | "capacitor-ble";
 
 export type LabelUnit = "mm" | "px";
 export type OjectType = "text" | "rectangle" | "line" | "circle" | "image" | "qrcode" | "barcode" | "aruco" | "pdf";
-export type PostProcessType = "threshold" | "dither" | "bayer2" | "bayer4" | "bayer8" | "floyd_steinberg" | "jjn" | "stucki";
 export type MoveDirection = "up" | "down" | "left" | "right";
 export type LabelShape = "rect" | "rounded_rect" | "circle";
 export type LabelSplit = "none" | "vertical" | "horizontal";
@@ -27,6 +26,12 @@ export const FabricObjectSchema = z.custom<fabric.FabricObject>((val: any): bool
   return typeof val === "object";
 });
 
+export const PreviewPropsOffsetSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  offsetType: z.enum(["inner", "outer"]),
+});
+
 export const LabelPropsSchema = z.object({
   printDirection: z.enum(["left", "top"]),
   size: z.object({
@@ -39,6 +44,7 @@ export const LabelPropsSchema = z.object({
   tailPos: z.enum(["right", "bottom", "left", "top"]).default("right").optional(),
   tailLength: z.number().default(0).optional(),
   mirror: z.enum(["none", "copy", "flip"]).default("none").optional(),
+  offset: PreviewPropsOffsetSchema.optional(),
 });
 
 export const LabelPresetSchema = z.object({
@@ -54,6 +60,7 @@ export const LabelPresetSchema = z.object({
   tailPos: z.enum(["right", "bottom", "left", "top"]).default("right").optional(),
   tailLength: z.number().default(0).optional(),
   mirror: z.enum(["none", "copy", "flip"]).default("none").optional(),
+  offset: PreviewPropsOffsetSchema.optional(),
 });
 
 export const FabricJsonSchema = z.object({
@@ -74,18 +81,32 @@ export const ExportedLabelTemplateSchema = z.object({
 
 const [firstTask, ...otherTasks] = printTaskNames;
 
-export const PreviewPropsOffsetSchema = z.object({
-  x: z.number(),
-  y: z.number(),
-  offsetType: z.enum(["inner", "outer"]),
-});
+const PostProcessTypeSchema = z.enum([
+  "threshold",
+  "threshold_rb",
+  "dither",
+  "bayer2",
+  "bayer4",
+  "bayer8",
+  "floyd_steinberg",
+  "jjn",
+  "stucki",
+  "screentone",
+  "grayscale",
+]);
 
 export const PreviewPropsSchema = z.object({
-  postProcess: z.enum(["threshold", "dither", "bayer2", "bayer4", "bayer8", "floyd_steinberg", "jjn", "stucki"]).optional(),
+  postProcess: PostProcessTypeSchema.optional(),
   postProcessInvert: z.boolean().optional(),
+  postProcessMirror: z.boolean().optional(),
   threshold: z.number().gte(1).lte(255).optional(),
+  thresholdRed: z.number().gte(1).lte(255).optional(),
   strength: z.number().gte(0).lte(1.5).optional(),
   serpentine: z.boolean().optional(),
+  screentoneAngle: z.number().gte(0).lte(365).optional(),
+  screentoneDotSize: z.number().gte(1).optional(),
+  contrast: z.number().gte(0).lte(127).optional(),
+  brightness: z.number().gte(0).lte(255).optional(),
   quantity: z.number().gte(1).optional(),
   density: z.number().gte(1).optional(),
   speed: z.union([z.literal(0), z.literal(1)]).optional(),
@@ -117,17 +138,18 @@ export interface IdentifiedRoll {
   isCable?: boolean;
   cableLength?: number;
   cableDirection?: number;
+  rotate?: number; // design rotation before printing, degrees
 }
 
 export const AppConfigSchema = z.object({
   /** Keep image aspect ration when using "fit" button */
   fitMode: z.enum(["stretch", "ratio_min", "ratio_max"]),
-  pageDelay: z.number().gte(0).optional(),
   iconListMode: z.enum(["user", "pack", "both"]),
   packetIntervalMs: z.number().gte(0).optional(),
   gridEnabled: z.boolean().optional(),
   rfidAutoIdentify: z.boolean().default(true).optional(),
   rfidAutoApplySize: z.boolean().default(false).optional(),
+  savedLabelsSortMode: z.enum(["date_desc", "date_asc", "title_asc", "title_desc"]).optional(),
 });
 
 export const UserIconSchema = z.object({
@@ -135,12 +157,13 @@ export const UserIconSchema = z.object({
   data: z.string(),
 });
 
-export const UserFontSchema = z
-  .object({
-    gzippedDataB64: z.string(),
-    family: z.string(),
-    mimeType: z.string(),
-  });
+export const UserFontSchema = z.object({
+  gzippedDataB64: z.string(),
+  family: z.string(),
+  mimeType: z.string(),
+});
+
+export type PostProcessType = z.infer<typeof PostProcessTypeSchema>;
 
 export type CsvParams = z.infer<typeof CsvParamsSchema>;
 export type UserIcon = z.infer<typeof UserIconSchema>;
@@ -153,3 +176,5 @@ export type PreviewProps = z.infer<typeof PreviewPropsSchema>;
 export type AutomationProps = z.infer<typeof AutomationPropsSchema>;
 export type AppConfig = z.infer<typeof AppConfigSchema>;
 export type UserFont = z.infer<typeof UserFontSchema>;
+
+export const previewPropsKeys = Object.keys(PreviewPropsSchema.shape) as (keyof PreviewProps)[];

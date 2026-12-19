@@ -6,7 +6,16 @@
   import { Barcode } from "$/fabric-object/barcode";
   import { QRCode } from "$/fabric-object/qrcode";
   import { iconCodepoints, type MaterialIcon } from "$/styles/mdi_icons";
-  import { appConfig, automation, connectionState, csvData, loadedFonts, activeTemplateRequest, currentLabelExporter } from "$/stores";
+  import {
+    activeTemplateRequest,
+    appConfig,
+    automation,
+    connectionState,
+    csvData,
+    currentLabelExporter,
+    dimensionsUpdateRequest,
+    loadedFonts,
+  } from "$/stores/app";
   import {
     type ExportedLabelTemplate,
     type FabricJson,
@@ -21,29 +30,32 @@
   import { Toasts } from "$/utils/toasts";
   import { UndoRedo, type UndoState } from "$/utils/undo_redo";
   import BarcodeParamsPanel from "$/components/designer-controls/BarcodeParamsControls.svelte";
-  import CsvControl from "$/components/designer-controls/CsvControl.svelte";
+  import CsvControl from "$/components/dialogs/CsvControl.svelte";
   import GenericObjectParamsControls from "$/components/designer-controls/GenericObjectParamsControls.svelte";
-  import IconPicker from "$/components/designer-controls/IconPicker.svelte";
-  import LabelPropsEditor from "$/components/designer-controls/LabelPropsEditor.svelte";
+  import IconPicker from "$/components/dialogs/IconPicker.svelte";
+  import LabelPropsEditor from "$/components/dialogs/LabelPropsEditor.svelte";
   import MdIcon from "$/components/basic/MdIcon.svelte";
-  import ObjectPicker from "$/components/designer-controls/ObjectPicker.svelte";
-  import PrintPreview from "$/components/PrintPreview.svelte";
+  import ObjectPicker from "$/components/dialogs/ObjectPicker.svelte";
+  import PrintPreview from "$/components/dialogs/PrintPreview.svelte";
   import ArUcoParamsPanel from "$/components/designer-controls/ArUcoParamsControls.svelte";
   import QrCodeParamsPanel from "$/components/designer-controls/QRCodeParamsControls.svelte";
   import TextParamsControls from "$/components/designer-controls/TextParamsControls.svelte";
   import VariableInsertControl from "$/components/designer-controls/VariableInsertControl.svelte";
   import { DEFAULT_LABEL_PROPS, GRID_SIZE, OBJECT_DEFAULTS } from "$/defaults";
   import { LabelDesignerUtils } from "$/utils/label_designer_utils";
-  import SavedLabelsMenu from "$/components/designer-controls/SavedLabelsMenu.svelte";
+  import SavedLabelsMenu from "$/components/dialogs/SavedLabelsMenu.svelte";
   import { CustomCanvas } from "$/fabric-object/custom_canvas";
   import VectorParamsControls from "$/components/designer-controls/VectorParamsControls.svelte";
   import { CanvasUtils } from "$/utils/canvas_utils";
+  import { appConfirm } from "$/stores/confirm";
+
+  type DialogName = "none" | "preview" | "label_props" | "saved_labels" | "csv_props" | "icon_picker" | "object_picker";
 
   let htmlCanvas: HTMLCanvasElement;
+  let currentDialog = $state<DialogName>("none");
 
   let fabricCanvas = $state<CustomCanvas>();
   let labelProps = $state<LabelProps>(DEFAULT_LABEL_PROPS);
-  let previewOpened = $state<boolean>(false);
   let selectedObject = $state<fabric.FabricObject | undefined>(undefined);
   let selectedCount = $state<number>(0);
   let editRevision = $state<number>(0);
@@ -52,6 +64,7 @@
   let windowWidth = $state<number>(0);
   let undoState = $state<UndoState>({ undoDisabled: false, redoDisabled: false });
   let zoomText = $state<string>("100%");
+  let hasUnsavedChanges = $state<boolean>(false);
 
   const undo = new UndoRedo();
 
@@ -74,7 +87,11 @@
     undo.paused = false;
   };
 
-  undo.onLabelUpdate = loadLabelData;
+  undo.onLabelUpdate = async (data) => {
+    await loadLabelData(data);
+    hasUnsavedChanges = true;
+  };
+
   undo.onStateUpdate = (state: UndoState) => {
     undoState = state;
   };
@@ -91,6 +108,8 @@
   const moveSelected = (direction: MoveDirection, ctrl?: boolean) => {
     LabelDesignerUtils.moveSelection(fabricCanvas!, direction, ctrl);
     undo.push(fabricCanvas!, labelProps);
+    // refresh the position inputs
+    editRevision++;
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -152,6 +171,7 @@
 
   const onUpdateLabelProps = (newProps: LabelProps) => {
     labelProps = newProps;
+    hasUnsavedChanges = true;
     fabricCanvas!.setDimensions(labelProps.size);
     fabricCanvas!.setLabelProps(labelProps);
     fabricCanvas!.virtualZoom(fabricCanvas!.getVirtualZoom());
@@ -163,12 +183,24 @@
     }
   };
 
+  const updateDimensions = (width: number, height: number) => {
+    let newProps = { ...labelProps, size: { width, height } };
+    onUpdateLabelProps(newProps);
+  };
+
   const exportCurrentLabel = (): ExportedLabelTemplate => {
     return FileUtils.makeExportedLabel(fabricCanvas!, labelProps, csvEnabled);
   };
 
   const onLoadRequested = (label: ExportedLabelTemplate) => {
-    loadLabelData(label).then(() => undo.push(fabricCanvas!, labelProps));
+    loadLabelData(label).then(() => {
+      undo.push(fabricCanvas!, labelProps);
+      hasUnsavedChanges = false;
+    });
+  };
+
+  const onSave = () => {
+    hasUnsavedChanges = false;
   };
 
   const zplImageReady = async (img: Blob) => {
@@ -212,12 +244,12 @@
 
   const openPreview = () => {
     printNow = false;
-    previewOpened = true;
+    currentDialog = "preview";
   };
 
   const openPreviewAndPrint = () => {
     printNow = true;
-    previewOpened = true;
+    currentDialog = "preview";
   };
 
   const controlValueUpdated = () => {
@@ -267,12 +299,16 @@
     }
   };
 
-  const clearCanvas = () => {
-    if (!confirm($tr("editor.clear.confirm"))) {
-      return;
+  const clearCanvas = async () => {
+    const result = await appConfirm({
+      title: $tr("editor.clear.confirm"),
+      buttons: ["yes", "no"],
+    });
+
+    if (result === "yes") {
+      undo.push(fabricCanvas!, labelProps);
+      fabricCanvas!.clear();
     }
-    undo.push(fabricCanvas!, labelProps);
-    fabricCanvas!.clear();
   };
 
   const toggleGrid = () => {
@@ -285,7 +321,7 @@
     if ($activeTemplateRequest && fabricCanvas) {
       const tpl = $activeTemplateRequest;
       activeTemplateRequest.set(undefined);
-      loadLabelData(tpl).then(() => undo.push(fabricCanvas!, labelProps));
+      onLoadRequested(tpl);
     }
   });
 
@@ -293,7 +329,16 @@
     try {
       const urlTemplate = await FileUtils.readLabelFromUrl();
 
-      if (urlTemplate !== null && confirm($tr("params.saved_labels.load.url.warn"))) {
+      if (urlTemplate === null) {
+        return false;
+      }
+
+      const confirmResult = await appConfirm({
+        title: $tr("params.saved_labels.load.url.warn"),
+        buttons: ["yes", "no"],
+      });
+
+      if (confirmResult === "yes") {
         onLoadRequested(urlTemplate);
         Toasts.message($tr("params.saved_labels.load.url.loaded"));
         return true;
@@ -302,7 +347,7 @@
       Toasts.error(e);
     }
     return false;
-  }
+  };
 
   const loadDefaultLabel = async () => {
     const urlLoaded = await loadLabelFromUrl();
@@ -357,8 +402,10 @@
     await loadDefaultLabel();
 
     window.addEventListener("hashchange", loadLabelFromUrl);
+    window.addEventListener("beforeunload", warnBeforeUnload);
 
     undo.push(fabricCanvas, labelProps);
+    hasUnsavedChanges = false;
 
     // force close dropdowns on touch devices
     fabricCanvas.on("mouse:down", (): void => {
@@ -368,22 +415,31 @@
 
     fabricCanvas.on("object:moving", (e): void => {
       if (e.target && e.target.left !== undefined && e.target.top !== undefined) {
+        // Snap to the grid only when the grid is shown; otherwise move in whole pixels.
+        const step = $appConfig.gridEnabled ? GRID_SIZE : 1;
         e.target.set({
-          left: Math.round(e.target.left / GRID_SIZE) * GRID_SIZE,
-          top: Math.round(e.target.top / GRID_SIZE) * GRID_SIZE,
+          left: Math.round(e.target.left / step) * step,
+          top: Math.round(e.target.top / step) * step,
         });
       }
     });
 
     fabricCanvas.on("object:modified", (): void => {
+      hasUnsavedChanges = true;
       undo.push(fabricCanvas!, labelProps);
     });
 
+    fabricCanvas.on("object:added", (): void => {
+      hasUnsavedChanges = true;
+    });
+
     fabricCanvas.on("text:changed", () => {
+      hasUnsavedChanges = true;
       editRevision++;
     });
 
     fabricCanvas.on("object:removed", (): void => {
+      hasUnsavedChanges = true;
       undo.push(fabricCanvas!, labelProps);
     });
 
@@ -439,8 +495,6 @@
       CanvasUtils.fixFabricObjectScale(e.target);
     });
 
-    // userFonts.subscribe((e) => {console.log(e); renderOnFontsChanged();});
-
     if ($automation !== undefined) {
       if ($automation.startPrint !== undefined) {
         if ($automation.startPrint === "immediately") {
@@ -456,13 +510,33 @@
       }
     }
 
-    currentLabelExporter.set(exportCurrentLabel);
+    currentLabelExporter.set(() => {
+      const label = exportCurrentLabel();
+      // only called when saving to the template library
+      onSave();
+      return label;
+    });
   });
+
+  const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+    if (!hasUnsavedChanges) return;
+    event.preventDefault();
+    event.returnValue = "";
+  };
+
+  onMount(() =>
+    dimensionsUpdateRequest.subscribe((req) => {
+      if (req) {
+        updateDimensions(req.width, req.height);
+      }
+    }),
+  );
 
   onDestroy(() => {
     currentLabelExporter.set(undefined);
     fabricCanvas!.dispose();
     window.removeEventListener("hashchange", loadLabelFromUrl);
+    window.removeEventListener("beforeunload", warnBeforeUnload);
   });
 
   $effect(() => {
@@ -470,7 +544,7 @@
   });
 
   $effect(() => {
-    if (!previewOpened) {
+    if (currentDialog !== "preview") {
       printNow = false;
     }
   });
@@ -496,17 +570,17 @@
   <div class="row mb-1">
     <div class="col d-flex justify-content-center">
       <div class="toolbar d-flex flex-wrap gap-1 justify-content-center align-items-center">
-        <LabelPropsEditor {labelProps} onChange={onUpdateLabelProps} />
+        <button class="btn btn-sm btn-secondary" onclick={() => (currentDialog = "label_props")}>
+          <MdIcon icon="settings" />
+        </button>
 
         <button class="btn btn-sm btn-secondary" onclick={clearCanvas} title={$tr("editor.clear")}>
           <MdIcon icon="cancel_presentation" />
         </button>
 
-        <SavedLabelsMenu
-          canvas={fabricCanvas!}
-          onRequestLabelTemplate={exportCurrentLabel}
-          {onLoadRequested}
-          {csvEnabled} />
+        <button class="btn btn-sm btn-secondary" onclick={() => (currentDialog = "saved_labels")}>
+          <MdIcon icon="sd_storage" />
+        </button>
 
         <button
           class="btn btn-sm btn-secondary"
@@ -531,18 +605,32 @@
           <MdIcon icon="grid_on" />
         </button>
 
-        <button
-          class="btn btn-sm btn-secondary"
-          onclick={() => fabricCanvas?.resetVirtualZoom()}
-          title="Reset zoom">
+        <button class="btn btn-sm btn-secondary" onclick={() => fabricCanvas?.resetVirtualZoom()} title="Reset zoom">
           {zoomText}
         </button>
 
-        <CsvControl bind:enabled={csvEnabled} onPlaceholderPicked={onCsvPlaceholderPicked} />
+        <button
+          class="btn btn-sm btn-{csvEnabled ? 'warning' : 'secondary'}"
+          title={$tr("params.csv.title")}
+          onclick={() => (currentDialog = "csv_props")}>
+          <MdIcon icon="dataset" />
+        </button>
 
-        <IconPicker onSubmit={onIconPicked} onSubmitSvg={onSvgIconPicked} />
+        <button
+          class="btn btn-sm btn-secondary"
+          title={$tr("editor.iconpicker.title")}
+          onclick={() => (currentDialog = "icon_picker")}>
+          <MdIcon icon="emoji_emotions" />
+          <MdIcon icon="add" />
+        </button>
 
-        <ObjectPicker onSubmit={onObjectPicked} {labelProps} {zplImageReady} {pdfImageReady}  />
+        <button
+          class="btn btn-sm btn-secondary"
+          title={$tr("editor.objectpicker.title")}
+          onclick={() => (currentDialog = "object_picker")}>
+          <MdIcon icon="format_shapes" />
+          <MdIcon icon="add" />
+        </button>
 
         <button class="btn btn-sm btn-primary ms-1" onclick={openPreview}>
           <MdIcon icon="visibility" />
@@ -596,21 +684,46 @@
           <BarcodeParamsPanel selectedBarcode={selectedObject} {editRevision} valueUpdated={controlValueUpdated} />
         {/if}
 
-        {#if selectedObject instanceof fabric.IText || selectedObject instanceof QRCode || (selectedObject instanceof Barcode && selectedObject.encoding === "CODE128B")}
+        {#if selectedObject instanceof fabric.IText || selectedObject instanceof QRCode || selectedObject instanceof Barcode}
           <VariableInsertControl {selectedObject} valueUpdated={controlValueUpdated} />
         {/if}
       </div>
     </div>
   </div>
 
-  {#if previewOpened}
+  {#if currentDialog === "preview"}
     <PrintPreview
-      bind:show={previewOpened}
+      onClose={() => (currentDialog = "none")}
       canvasCallback={getCanvasForPreview}
       {labelProps}
       {printNow}
       {csvEnabled}
       csvData={$csvData.data} />
+  {:else if currentDialog === "label_props"}
+    <LabelPropsEditor onClose={() => (currentDialog = "none")} onChange={onUpdateLabelProps} {labelProps} />
+  {:else if currentDialog === "saved_labels"}
+    <SavedLabelsMenu
+      onClose={() => (currentDialog = "none")}
+      {onSave}
+      canvas={fabricCanvas!}
+      onRequestLabelTemplate={exportCurrentLabel}
+      {onLoadRequested}
+      {csvEnabled}
+      {hasUnsavedChanges} />
+  {:else if currentDialog === "csv_props"}
+    <CsvControl
+      onClose={() => (currentDialog = "none")}
+      bind:enabled={csvEnabled}
+      onPlaceholderPicked={onCsvPlaceholderPicked} />
+  {:else if currentDialog === "icon_picker"}
+    <IconPicker onSubmit={onIconPicked} onSubmitSvg={onSvgIconPicked} onClose={() => (currentDialog = "none")} />
+  {:else if currentDialog === "object_picker"}
+    <ObjectPicker
+      onSubmit={onObjectPicked}
+      onClose={() => (currentDialog = "none")}
+      {labelProps}
+      {zplImageReady}
+      {pdfImageReady} />
   {/if}
 </div>
 

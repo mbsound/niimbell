@@ -1,5 +1,6 @@
 /**
  * Image post-processing effects.
+ * 99% of this file is AI slop
  */
 
 import { createDiffuser, rgbToGray } from "$/utils/dither";
@@ -48,11 +49,15 @@ export const falseFloyd = createDiffuser(8, [
 // Atkinson: 6 neighbours at 1/8 each.  Only 6/8 of the error is diffused
 // (the remaining 2/8 is discarded), producing the characteristic bright,
 // high-contrast Macintosh look.  normalize=false preserves this ratio.
-export const atkinson = createDiffuser(8, [
-  [0, 0, 0, 1, 1],
-  [0, 1, 1, 1, 0],
-  [0, 0, 1, 0, 0],
-], { normalize: false });
+export const atkinson = createDiffuser(
+  8,
+  [
+    [0, 0, 0, 1, 1],
+    [0, 1, 1, 1, 0],
+    [0, 0, 1, 0, 0],
+  ],
+  { normalize: false },
+);
 
 // Non-diffusion effects
 
@@ -69,6 +74,69 @@ export const threshold = (image: ImageData, threshold: number): ImageData => {
     const value = luminance < threshold ? 0 : 255;
     image.data.fill(value, i, i + 3);
   }
+  return image;
+};
+
+
+/**
+ * Convert image to grayscale with adjustable contrast and brightness
+ */
+export const grayscale = (
+  image: ImageData,
+  contrast: number = 64,
+  brightness: number = 128,
+): ImageData => {
+  const { data } = image;
+  const factor = contrast / 64;
+  const offset = brightness - 128;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const gray = rgbToGray(data[i], data[i + 1], data[i + 2]);
+    const value = Math.max(0, Math.min(255, (gray - 128) * factor + 128 + offset));
+
+    data[i] = value;
+    data[i + 1] = value;
+    data[i + 2] = value;
+  }
+
+  return image;
+};
+
+/**
+ * Change the image to black, red and white using a simple threshold
+ *
+ * @param  image          The imageData of a Canvas 2d context
+ * @param  darkThreshold  Dark threshold value (0-255)
+ * @param  redThreshold   Red threshold value (0-255)
+ * @return                The resulting imageData
+ */
+export const thresholdRedBlack = (image: ImageData, darkThreshold: number, redThreshold: number = 100): ImageData => {
+  const data = image.data;
+  const len = data.length;
+
+  for (let i = 0; i < len; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+
+    if (r - g > redThreshold && r - b > redThreshold) {
+      // red
+      data[i] = 255;
+      data[i + 1] = 0;
+      data[i + 2] = 0;
+    } else if (rgbToGray(r, g, b) < darkThreshold) {
+      // black
+      data[i] = 0;
+      data[i + 1] = 0;
+      data[i + 2] = 0;
+    } else {
+      // white
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+    }
+  }
+
   return image;
 };
 
@@ -152,6 +220,64 @@ export const mirror = (image: ImageData): ImageData => {
       }
     }
   }
+  return image;
+};
+
+/** Convert an image to black-and-white screentone. */
+export const screentone = (
+  image: ImageData,
+  threshold: number = 128,
+  dotSize: number = 6,
+  angle: number = 45,
+  contrast: number = 90, // higher = bolder blacks / harder edges
+): ImageData => {
+  const { width, height, data } = image;
+
+  if (!Number.isFinite(dotSize) || dotSize < 1) {
+    throw new Error("screentone: dotSize must be >= 1");
+  }
+
+  contrast = Math.max(0, Math.min(127, contrast));
+
+  const source = new Uint8ClampedArray(data);
+  const half = dotSize / 2;
+  const radians = (angle * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const blackThreshold = 128 - contrast;
+  const whiteThreshold = 128 + contrast;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const gray = rgbToGray(source[i], source[i + 1], source[i + 2]);
+
+      let value: number;
+
+      // Aggressive solid black for bolder edges
+      if (gray < blackThreshold + 15) {
+        value = 0;
+      } else if (gray >= whiteThreshold) {
+        value = 255;
+      } else {
+        const adjusted = Math.max(0, Math.min(255, gray - threshold + 128));
+        const tone = (adjusted - blackThreshold) / (whiteThreshold - blackThreshold || 1);
+        const radius = half * Math.sqrt(1 - tone);
+
+        const u = x * cos + y * sin;
+        const v = -x * sin + y * cos;
+        const dx = (((u % dotSize) + dotSize) % dotSize) - half;
+        const dy = (((v % dotSize) + dotSize) % dotSize) - half;
+
+        value = dx * dx + dy * dy <= radius * radius ? 0 : 255;
+      }
+
+      data[i] = value;
+      data[i + 1] = value;
+      data[i + 2] = value;
+    }
+  }
+
   return image;
 };
 

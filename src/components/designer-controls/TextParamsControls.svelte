@@ -4,6 +4,7 @@
   import MdIcon from "$/components/basic/MdIcon.svelte";
   import FontFamilyPicker from "$/components/designer-controls/FontFamilyPicker.svelte";
   import { TextboxExt } from "$/fabric-object/textbox-ext";
+  import { appPrompt } from "$/stores/prompt";
 
   interface Props {
     selectedText: fabric.IText;
@@ -77,6 +78,12 @@
     valueUpdated();
   };
 
+  const characterSpacingChange = (v: number) => {
+    v = isNaN(v) ? 1 : v;
+    selectedText.set({ charSpacing: v });
+    valueUpdated();
+  };
+
   const fontSizeChange = (v: number) => {
     v = isNaN(v) ? 1 : Math.min(Math.max(v, sizeMin), sizeMax);
     selectedText.set({ fontSize: v });
@@ -100,8 +107,13 @@
     valueUpdated();
   };
 
-  const editInPopup = () => {
-    const text = prompt($tr("params.text.edit.title"), selectedText.text);
+  const editInPopup = async () => {
+    const text = await appPrompt({
+      title: $tr("params.text.edit.title"),
+      defaultValue: selectedText.text,
+      multiline: true,
+    });
+
     if (text !== null) {
       selectedText.set({ text });
       selectedText.isEditing = false;
@@ -186,6 +198,7 @@
       <select class="form-select" value={selectedText.fill} onchange={(e) => fillChanged(e.currentTarget.value)}>
         <option value="white">{$tr("params.color.white")}</option>
         <option value="black">{$tr("params.color.black")}</option>
+        <option value="red">{$tr("params.color.red")}</option>
       </select>
     </div>
     <div class="input-group input-group-sm flex-nowrap color pb-2">
@@ -198,6 +211,7 @@
         onchange={(e) => backgroundColorChanged(e.currentTarget.value)}>
         <option value="white">{$tr("params.color.white")}</option>
         <option value="black">{$tr("params.color.black")}</option>
+        <option value="red">{$tr("params.color.red")}</option>
         <option value="transparent">{$tr("params.color.transparent")}</option>
       </select>
     </div>
@@ -263,6 +277,18 @@
     class="form-control"
     value={selectedText.lineHeight}
     oninput={(e) => lineHeightChange(e.currentTarget.valueAsNumber)} />
+</div>
+
+<div class="input-group flex-nowrap input-group-sm">
+  <span class="input-group-text" title={$tr("params.text.character_spacing")}>
+    <MdIcon icon="swap_horiz" />
+  </span>
+  <input
+    type="number"
+    step="100"
+    class="form-control"
+    value={selectedText.charSpacing}
+    oninput={(e) => characterSpacingChange(e.currentTarget.valueAsNumber)} />
 </div>
 
 <FontFamilyPicker {editRevision} value={selectedText.fontFamily} valueUpdated={updateFontFamily} />
